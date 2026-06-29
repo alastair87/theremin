@@ -61,6 +61,26 @@ npm run sync:mediapipe
 - `preview`: preview the production build locally.
 - `sync:mediapipe`: copy MediaPipe WASM runtime assets from `node_modules` into `public/mediapipe/wasm`.
 
+## Docker
+
+Build a production image:
+
+```bash
+docker build -t browser-theremin .
+```
+
+Run it locally:
+
+```bash
+docker run --rm -p 8080:80 browser-theremin
+```
+
+Open `http://localhost:8080`.
+
+The Docker image serves the production Vite build with Nginx. It does not run the Vite development server.
+
+Webcam access works from `localhost` in supported browsers. If the container is served from a non-local host, browsers generally require HTTPS before allowing camera access.
+
 ## Webcam And Privacy
 
 Camera access is requested only after clicking `Start Camera`. Video frames stay in the browser and are used locally for hand landmark detection. The app does not record video, upload camera frames, create accounts, or include analytics.
