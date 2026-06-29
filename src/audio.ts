@@ -16,7 +16,7 @@ export class ThereminAudio {
   private gain: GainNode | null = null;
   private config: ThereminConfig;
   private muted = false;
-  private pointerInside = false;
+  private controlActive = false;
   private targetVolume = 0;
   private currentFrequencyHz: number;
 
@@ -45,13 +45,13 @@ export class ThereminAudio {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    this.applyGain(this.pointerInside ? this.targetVolume : 0, VOLUME_SMOOTHING_SECONDS);
+    this.applyGain(this.controlActive ? this.targetVolume : 0, VOLUME_SMOOTHING_SECONDS);
   }
 
-  setPointerInside(pointerInside: boolean): void {
-    this.pointerInside = pointerInside;
-    const smoothing = pointerInside ? VOLUME_SMOOTHING_SECONDS : FADE_OUT_SECONDS;
-    this.applyGain(pointerInside ? this.targetVolume : 0, smoothing);
+  setControlActive(controlActive: boolean): void {
+    this.controlActive = controlActive;
+    const smoothing = controlActive ? VOLUME_SMOOTHING_SECONDS : FADE_OUT_SECONDS;
+    this.applyGain(controlActive ? this.targetVolume : 0, smoothing);
   }
 
   updateConfig(config: ThereminConfig): void {
@@ -66,7 +66,7 @@ export class ThereminAudio {
     this.currentFrequencyHz = frequencyHz;
     this.targetVolume = Math.max(0, Math.min(1, volume));
     this.updateFrequency(frequencyHz);
-    this.applyGain(this.pointerInside ? this.targetVolume : 0, VOLUME_SMOOTHING_SECONDS);
+    this.applyGain(this.controlActive ? this.targetVolume : 0, VOLUME_SMOOTHING_SECONDS);
   }
 
   private createOscillator(): void {
