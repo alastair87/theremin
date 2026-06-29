@@ -1,10 +1,21 @@
 import "./styles.css";
 import { ThereminAudio, type ThereminConfig } from "./audio";
+import { HandTrackingController, type HandControlPoint } from "./handTracking";
+
+type InputMode = "pointer" | "camera";
+
+type ControlPoint = {
+  active: boolean;
+  xNorm: number;
+  yNorm: number;
+  source: InputMode;
+};
 
 type ThereminState = {
   audioStarted: boolean;
   muted: boolean;
-  pointerInside: boolean;
+  inputMode: InputMode;
+  controlActive: boolean;
   frequencyHz: number;
   volume: number;
   minFrequencyHz: number;
@@ -27,7 +38,8 @@ const pitchRanges: Record<string, PitchRange> = {
 const state: ThereminState = {
   audioStarted: false,
   muted: false,
-  pointerInside: false,
+  inputMode: "pointer",
+  controlActive: false,
   frequencyHz: pitchRanges.classic.minFrequencyHz,
   volume: 0,
   minFrequencyHz: pitchRanges.classic.minFrequencyHz,
@@ -47,7 +59,7 @@ app.innerHTML = `
       <div class="header">
         <div>
           <h1 id="app-title">Browser Theremin</h1>
-          <p>Click Start, then move your mouse inside the box. Left and right control pitch; up and down control volume.</p>
+          <p>Click Start, then use the mouse or local webcam to control pitch and volume. Left and right control pitch; up and down control volume.</p>
         </div>
         <div class="status" id="status" aria-live="polite">Click Start Theremin to enable browser audio.</div>
       </div>
@@ -55,6 +67,16 @@ app.innerHTML = `
       <div class="toolbar" aria-label="Theremin controls">
         <button class="primary" id="startButton" type="button">Start Theremin</button>
         <button id="muteButton" type="button" aria-pressed="false">Mute</button>
+
+        <label>
+          <span>Input</span>
+          <select id="inputModeSelect">
+            <option value="pointer" selected>Mouse</option>
+            <option value="camera">Camera</option>
+          </select>
+        </label>
+
+        <button id="cameraButton" type="button">Start Camera</button>
 
         <label>
           <span>Pitch range</span>
@@ -76,18 +98,28 @@ app.innerHTML = `
         </label>
       </div>
 
-      <div
-        class="play-area"
-        id="playArea"
-        role="application"
-        aria-label="Theremin play area. Move the pointer left and right for pitch, bottom to top for volume."
-      >
-        <div class="axis-label pitch-low">Low</div>
-        <div class="axis-label pitch-high">High</div>
-        <div class="axis-label volume-low">Quiet</div>
-        <div class="axis-label volume-high">Loud</div>
-        <div class="grid"></div>
-        <div class="marker" id="marker"></div>
+      <div class="performance">
+        <div
+          class="play-area"
+          id="playArea"
+          role="application"
+          aria-label="Theremin play area. Move the pointer or tracked fingertip left and right for pitch, bottom to top for volume."
+        >
+          <div class="axis-label pitch-low">Low</div>
+          <div class="axis-label pitch-high">High</div>
+          <div class="axis-label volume-low">Quiet</div>
+          <div class="axis-label volume-high">Loud</div>
+          <div class="grid"></div>
+          <div class="marker" id="marker"></div>
+        </div>
+
+        <aside class="camera-panel" id="cameraPanel" aria-label="Camera hand tracking">
+          <div class="camera-preview">
+            <video id="cameraVideo" playsinline muted></video>
+            <canvas id="cameraOverlay"></canvas>
+          </div>
+          <p class="camera-status" id="cameraStatus">Camera off.</p>
+        </aside>
       </div>
 
       <dl class="readouts" aria-label="Current sound values">
@@ -110,16 +142,31 @@ app.innerHTML = `
 
 const startButton = getElement<HTMLButtonElement>("startButton");
 const muteButton = getElement<HTMLButtonElement>("muteButton");
+const cameraButton = getElement<HTMLButtonElement>("cameraButton");
 const playArea = getElement<HTMLDivElement>("playArea");
 const marker = getElement<HTMLDivElement>("marker");
 const status = getElement<HTMLDivElement>("status");
+const cameraStatus = getElement<HTMLParagraphElement>("cameraStatus");
+const cameraVideo = getElement<HTMLVideoElement>("cameraVideo");
+const cameraOverlay = getElement<HTMLCanvasElement>("cameraOverlay");
 const frequencyReadout = getElement<HTMLElement>("frequencyReadout");
 const volumeReadout = getElement<HTMLElement>("volumeReadout");
 const stateReadout = getElement<HTMLElement>("stateReadout");
+const inputModeSelect = getElement<HTMLSelectElement>("inputModeSelect");
 const rangeSelect = getElement<HTMLSelectElement>("rangeSelect");
 const waveformSelect = getElement<HTMLSelectElement>("waveformSelect");
 
 const audio = new ThereminAudio(getAudioConfig());
+const handTracking = new HandTrackingController(cameraVideo, {
+  onControlPoint: updateFromHand,
+  onStatus: (message) => {
+    cameraStatus.textContent = message;
+  },
+  onError: (message) => {
+    cameraStatus.textContent = message;
+  }
+});
+
 let pendingVisualUpdate = false;
 
 startButton.addEventListener("click", () => {
@@ -128,6 +175,19 @@ startButton.addEventListener("click", () => {
 
 muteButton.addEventListener("click", () => {
   setMuted(!state.muted);
+});
+
+cameraButton.addEventListener("click", () => {
+  if (handTracking.active) {
+    handTracking.stop();
+    return;
+  }
+
+  void handTracking.start();
+});
+
+inputModeSelect.addEventListener("change", () => {
+  setInputMode(inputModeSelect.value === "camera" ? "camera" : "pointer");
 });
 
 rangeSelect.addEventListener("change", () => {
@@ -145,18 +205,27 @@ waveformSelect.addEventListener("change", () => {
 });
 
 playArea.addEventListener("pointerenter", (event) => {
-  state.pointerInside = true;
-  audio.setPointerInside(true);
+  if (state.inputMode !== "pointer") {
+    return;
+  }
+
   updateFromPointer(event);
 });
 
-playArea.addEventListener("pointermove", updateFromPointer);
+playArea.addEventListener("pointermove", (event) => {
+  if (state.inputMode !== "pointer") {
+    return;
+  }
+
+  updateFromPointer(event);
+});
 
 playArea.addEventListener("pointerleave", () => {
-  state.pointerInside = false;
-  state.volume = 0;
-  audio.setPointerInside(false);
-  scheduleVisualUpdate();
+  if (state.inputMode !== "pointer") {
+    return;
+  }
+
+  updateControlPoint({ active: false, xNorm: getMarkerXNorm(), yNorm: 1 - getMarkerYNorm(), source: "pointer" });
 });
 
 window.addEventListener("resize", scheduleVisualUpdate);
@@ -177,9 +246,9 @@ async function startAudio(): Promise<void> {
     await audio.start();
     state.audioStarted = true;
     startButton.textContent = "Audio Ready";
-    status.textContent = "Move inside the play area to make sound. Leave the area to fade out.";
+    status.textContent = state.inputMode === "camera" ? "Start the camera and raise a hand into view." : "Move inside the play area to make sound. Leave the area to fade out.";
     audio.setMuted(state.muted);
-    audio.setPointerInside(state.pointerInside);
+    audio.setControlActive(state.controlActive);
     audio.updateSound(state.frequencyHz, state.volume);
     scheduleVisualUpdate();
   } catch {
@@ -192,16 +261,51 @@ function updateFromPointer(event: PointerEvent): void {
   const xNorm = clamp((event.clientX - rect.left) / rect.width, 0, 1);
   const yNorm = clamp(1 - (event.clientY - rect.top) / rect.height, 0, 1);
 
-  state.pointerInside = true;
-  state.frequencyHz = mapFrequency(xNorm);
-  state.volume = yNorm;
+  updateControlPoint({ active: true, xNorm, yNorm, source: "pointer" });
+}
+
+function updateFromHand(point: HandControlPoint): void {
+  drawHandOverlay(point);
+
+  if (state.inputMode !== "camera") {
+    scheduleVisualUpdate();
+    return;
+  }
+
+  updateControlPoint({
+    active: point.active,
+    xNorm: point.active ? point.xNorm : getMarkerXNorm(),
+    yNorm: point.active ? 1 - point.yNorm : 1 - getMarkerYNorm(),
+    source: "camera"
+  });
+}
+
+function updateControlPoint(point: ControlPoint): void {
+  state.controlActive = point.active;
+
+  if (point.active) {
+    state.frequencyHz = mapFrequency(point.xNorm);
+    state.volume = point.yNorm;
+    marker.style.setProperty("--marker-x", `${point.xNorm * 100}%`);
+    marker.style.setProperty("--marker-y", `${(1 - point.yNorm) * 100}%`);
+  } else {
+    state.volume = 0;
+  }
+
+  audio.setControlActive(point.active);
 
   if (audio.started) {
     audio.updateSound(state.frequencyHz, state.volume);
   }
 
-  marker.style.setProperty("--marker-x", `${xNorm * 100}%`);
-  marker.style.setProperty("--marker-y", `${(1 - yNorm) * 100}%`);
+  scheduleVisualUpdate();
+}
+
+function setInputMode(inputMode: InputMode): void {
+  state.inputMode = inputMode;
+  inputModeSelect.value = inputMode;
+  updateControlPoint({ active: false, xNorm: getMarkerXNorm(), yNorm: 1 - getMarkerYNorm(), source: inputMode });
+  status.textContent = inputMode === "camera" ? "Start the camera and raise a hand into view." : "Move inside the play area to make sound. Leave the area to fade out.";
   scheduleVisualUpdate();
 }
 
@@ -226,16 +330,53 @@ function scheduleVisualUpdate(): void {
 }
 
 function render(): void {
-  const active = state.audioStarted && state.pointerInside && !state.muted;
+  const active = state.audioStarted && state.controlActive && !state.muted;
   const volumePercent = Math.round(state.volume * 100);
 
   document.body.dataset.audio = state.audioStarted ? "started" : "idle";
   playArea.dataset.active = active ? "true" : "false";
-  playArea.dataset.inside = state.pointerInside ? "true" : "false";
+  playArea.dataset.inside = state.controlActive ? "true" : "false";
+  document.body.dataset.inputMode = state.inputMode;
+  cameraButton.textContent = handTracking.active ? "Stop Camera" : "Start Camera";
 
   frequencyReadout.textContent = `${Math.round(state.frequencyHz)} Hz`;
   volumeReadout.textContent = `${volumePercent}%`;
   stateReadout.textContent = getStateLabel();
+}
+
+function drawHandOverlay(point: HandControlPoint): void {
+  const context = cameraOverlay.getContext("2d");
+  const width = cameraVideo.videoWidth;
+  const height = cameraVideo.videoHeight;
+
+  if (!context || width === 0 || height === 0) {
+    return;
+  }
+
+  if (cameraOverlay.width !== width || cameraOverlay.height !== height) {
+    cameraOverlay.width = width;
+    cameraOverlay.height = height;
+  }
+
+  context.clearRect(0, 0, width, height);
+
+  if (!point.active) {
+    return;
+  }
+
+  context.fillStyle = "#ffcf56";
+  context.strokeStyle = "rgba(255, 255, 255, 0.86)";
+  context.lineWidth = 3;
+
+  for (const landmark of point.landmarks) {
+    context.beginPath();
+    context.arc(landmark.x * width, landmark.y * height, 4, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  context.beginPath();
+  context.arc(point.xNorm * width, point.yNorm * height, 11, 0, Math.PI * 2);
+  context.stroke();
 }
 
 function getStateLabel(): string {
@@ -245,10 +386,10 @@ function getStateLabel(): string {
   if (state.muted) {
     return "Muted";
   }
-  if (!state.pointerInside) {
-    return "Fading out";
+  if (!state.controlActive) {
+    return state.inputMode === "camera" ? "Waiting for hand" : "Fading out";
   }
-  return "Playing";
+  return state.inputMode === "camera" ? "Hand control" : "Playing";
 }
 
 function getAudioConfig(): ThereminConfig {
@@ -267,6 +408,12 @@ function getMarkerXNorm(): number {
   const markerX = marker.style.getPropertyValue("--marker-x");
   const parsed = Number.parseFloat(markerX);
   return Number.isFinite(parsed) ? clamp(parsed / 100, 0, 1) : 0;
+}
+
+function getMarkerYNorm(): number {
+  const markerY = marker.style.getPropertyValue("--marker-y");
+  const parsed = Number.parseFloat(markerY);
+  return Number.isFinite(parsed) ? clamp(parsed / 100, 0, 1) : 1;
 }
 
 function getElement<T extends HTMLElement>(id: string): T {
